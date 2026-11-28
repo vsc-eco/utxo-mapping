@@ -432,6 +432,14 @@ const ExternalCallGuardKey = "rg"
 // deterministic here by Magi's SPV proof (a single honest report suffices; no 2/3 vote).
 const BtcTheftHaltKey = "th"
 
+// THEFT-CLEAR-REARM-1 (18al): the rogue spends a theft report proved since the
+// last clear (BtcTheftListKey, comma-separated txids) and the ones the owner's
+// clearTheftHalt acknowledged (BtcTheftAckPrefix+<txid> = "1"). A stolen coin
+// stays registered and its spend stays SPV-provable for good, so without this
+// the next report of the same tx undid every clear.
+const BtcTheftListKey = "thl"
+const BtcTheftAckPrefix = "tha" + DirPathDelimiter
+
 // LatestMigrateVersion is the newest migration version. Set this in init/seed
 // so freshly deployed contracts skip all migrations.
 const LatestMigrateVersion = "2"

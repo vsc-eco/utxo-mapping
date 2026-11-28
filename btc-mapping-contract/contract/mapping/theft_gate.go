@@ -6,6 +6,7 @@ import (
 	"btc-mapping-contract/sdk"
 	"bytes"
 	"strconv"
+	"strings"
 
 	"github.com/btcsuite/btcd/wire"
 )
@@ -122,10 +123,46 @@ func (cs *ContractState) HandleReportUnauthorizedSpend(txData *VerificationReque
 		return nil
 	}
 
+	// THEFT-CLEAR-REARM-1: the owner already cleared this exact rogue spend.
+	txid := msgTx.TxID()
+	if s := sdk.StateGetObject(constants.BtcTheftAckPrefix + txid); s != nil && *s != "" {
+		sdk.Log("security|btc-theft-halt|acknowledged|" + txid)
+		return nil
+	}
+
 	// UNAUTHORISED spend of a registered vault UTXO → TRIP the deterministic halt flag.
+	theftListAdd(txid)
 	sdk.StateSetObject(constants.BtcTheftHaltKey, "1")
-	sdk.Log("security|btc-theft-halt|" + msgTx.TxID())
+	sdk.Log("security|btc-theft-halt|" + txid)
 	return nil
+}
+
+// AcknowledgeTheftEvidence is clearTheftHalt's half of THEFT-CLEAR-REARM-1: every
+// rogue spend reported since the last clear is acknowledged, so a report of the same
+// tx no longer trips; a different rogue spend still does.
+func AcknowledgeTheftEvidence() {
+	for _, txid := range theftList() {
+		sdk.StateSetObject(constants.BtcTheftAckPrefix+txid, "1")
+	}
+	sdk.StateDeleteObject(constants.BtcTheftListKey)
+}
+
+func theftList() []string {
+	s := sdk.StateGetObject(constants.BtcTheftListKey)
+	if s == nil || *s == "" {
+		return nil
+	}
+	return strings.Split(*s, ",")
+}
+
+func theftListAdd(txid string) {
+	cur := theftList()
+	for _, c := range cur {
+		if c == txid {
+			return
+		}
+	}
+	sdk.StateSetObject(constants.BtcTheftListKey, strings.Join(append(cur, txid), ","))
 }
 
 // classifyReportedSpend is the PURE M1.1b decision over an already-SPV-verified tx, the
