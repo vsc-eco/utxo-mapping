@@ -143,6 +143,16 @@ func (cs *ContractState) estimateFee(numInputs int64, amount, inputAmount int64)
 // change, or is replaced by one, when that spend settles) or on a superseded generation
 // (it returns to the active generation when its sweep settles). The withdrawal queue
 // queues such a request instead of refusing it. It is false on every other path.
+// errUnmapTooManyInputs (BTC-UNMAP-INPUT-UNCAPPED-1, row 58): covering the amount
+// would take more than constants.MaxUnmapInputs coins. Such a withdrawal is refused
+// BEFORE anything is debited (planUnmap writes no state): with no cap a fragmented
+// vault built withdrawals of 112+ inputs, whose permissionless Hive confirm (8192-byte
+// custom_json) and, past ~180, L2 confirm no longer fit, so the unmap never settled,
+// had no re-drive, and blocked rotation. The user keeps the balance and can withdraw
+// a smaller amount.
+var errUnmapTooManyInputs = ce.NewContractError(ce.ErrBalance,
+	"this withdrawal would need more than "+strconv.Itoa(constants.MaxUnmapInputs)+" vault coins; withdraw a smaller amount")
+
 func (cs *ContractState) getInputUtxoIds(amount int64) ([]uint16, int64, bool, error) {
 	inputs := []uint16{}
 
@@ -247,6 +257,9 @@ func (cs *ContractState) getInputUtxoIds(amount int64) ([]uint16, int64, bool, e
 			continue
 		}
 		if entry.Id >= constants.UtxoConfirmedPoolStart {
+			if len(inputs) >= constants.MaxUnmapInputs {
+				return nil, 0, false, errUnmapTooManyInputs
+			}
 			inputs = append(inputs, entry.Id)
 			accAmount, err = safeAdd64(accAmount, entry.Amount)
 			if err != nil {
@@ -272,6 +285,9 @@ func (cs *ContractState) getInputUtxoIds(amount int64) ([]uint16, int64, bool, e
 
 	// uses unconfirmed txs only if all confirmed txs are insufficient
 	for _, u := range unconfirmedTxs {
+		if len(inputs) >= constants.MaxUnmapInputs {
+			return nil, 0, false, errUnmapTooManyInputs
+		}
 		inputs = append(inputs, u.id)
 		accAmount, err = safeAdd64(accAmount, u.amount)
 		if err != nil {

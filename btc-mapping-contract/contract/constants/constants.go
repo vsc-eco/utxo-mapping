@@ -484,6 +484,12 @@ const MaxBaseFeeRate int64 = 500
 // tranches.
 const MaxMigrationInputs = 70
 
+// MaxUnmapInputs caps the inputs of a user withdrawal (BTC-UNMAP-INPUT-UNCAPPED-1,
+// row 58) for the same reason as MaxMigrationInputs: at 70 inputs the confirmSpend
+// tx hex (~5.8KB) still fits the permissionless Hive route (8192-byte custom_json)
+// and the L2 route. A withdrawal that would need more is refused before any debit.
+const MaxUnmapInputs = MaxMigrationInputs
+
 // MaxMigrationOutputs and MinMigrationOutputValue (SWEEP-SPLIT): a sweep pays the successor
 // in up to MaxMigrationOutputs equal coins instead of one, never more coins than it spends
 // and none planned below MinMigrationOutputValue. A single coin made every payout after a
