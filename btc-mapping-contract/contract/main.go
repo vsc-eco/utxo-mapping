@@ -826,6 +826,7 @@ func ClearTheftHalt(_ *string) *string {
 	// Owner-only (like pause/unpause): the M1.1b auto-trip is permissionless, but CLEARING it
 	// — resuming BTC keysign after a detected theft — is a deliberate governance action.
 	checkOwner()
+	mapping.AcknowledgeTheftEvidence()
 	sdk.StateDeleteObject(constants.BtcTheftHaltKey)
 	return mapping.StrPtr("theft halt cleared")
 }
