@@ -39,3 +39,34 @@ func TestUnmapInputCap(t *testing.T) {
 		t.Fatalf("a single sufficient coin: ids=%v err=%v", ids, err)
 	}
 }
+
+// BTC-PLANTED-COIN-CAP-GRIEF-1 (R2b row 7e): 70 small coins at the front of the
+// registry (an attacker's deposits moved there by one round of tiny unmaps) and
+// four ~50,000-sat coins behind them. A 120,000-sat withdrawal no single coin
+// covers used to accumulate the 70 small coins first and be refused at the cap
+// although the vault held plenty; largest first it takes three big coins.
+func TestUnmapLargestCoinsFirst(t *testing.T) {
+	cs := newTestState(t, 1)
+	for i := 0; i < 70; i++ {
+		cs.UtxoList = append(cs.UtxoList, UtxoRegistryEntry{Id: uint16(constants.UtxoConfirmedPoolStart + i), Amount: int64(1_500 + i)})
+	}
+	for i, a := range []int64{50_000, 51_000, 52_000, 53_000} {
+		cs.UtxoList = append(cs.UtxoList, UtxoRegistryEntry{Id: uint16(constants.UtxoConfirmedPoolStart + 100 + i), Amount: a})
+	}
+	ids, total, _, err := cs.getInputUtxoIds(120_000)
+	if err != nil {
+		t.Fatalf("the withdrawal was refused with %d coins of value in the vault: %v", len(cs.UtxoList), err)
+	}
+	if len(ids) != 3 || total != 53_000+52_000+51_000 {
+		t.Fatalf("selected %d coins totalling %d, want the three largest (156000)", len(ids), total)
+	}
+	// Equal amounts keep list order (deterministic on every node).
+	cs2 := newTestState(t, 1)
+	for i := 0; i < 5; i++ {
+		cs2.UtxoList = append(cs2.UtxoList, UtxoRegistryEntry{Id: uint16(constants.UtxoConfirmedPoolStart + 10 - i), Amount: 30_000})
+	}
+	ids, _, _, err = cs2.getInputUtxoIds(50_000)
+	if err != nil || len(ids) != 2 || ids[0] != uint16(constants.UtxoConfirmedPoolStart+10) || ids[1] != uint16(constants.UtxoConfirmedPoolStart+9) {
+		t.Fatalf("ties: ids=%v err=%v, want the first two in list order", ids, err)
+	}
+}

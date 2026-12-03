@@ -5,6 +5,7 @@ import (
 	ce "btc-mapping-contract/contract/contracterrors"
 	"btc-mapping-contract/sdk"
 	"bytes"
+	"sort"
 	"strconv"
 
 	"github.com/btcsuite/btcd/btcutil"
@@ -251,8 +252,18 @@ func (cs *ContractState) getInputUtxoIds(amount int64) ([]uint16, int64, bool, e
 	}
 	unconfirmedTxs := []unconfirmedEntry{}
 
+	// BTC-PLANTED-COIN-CAP-GRIEF-1: collect the largest coins first. In list
+	// order, ~70 small coins planted at the front (a round of tiny unmaps moves
+	// the older coins' change behind them) pushed any withdrawal needing two or
+	// more coins past MaxUnmapInputs and it was refused while the vault held
+	// plenty. Largest first, a withdrawal never needs more inputs than the
+	// fewest the vault can cover it with. Ties keep list order (deterministic).
+	byValue := make([]UtxoRegistryEntry, len(cs.UtxoList))
+	copy(byValue, cs.UtxoList)
+	sort.SliceStable(byValue, func(i, j int) bool { return byValue[i].Amount > byValue[j].Amount })
+
 	var err error
-	for _, entry := range cs.UtxoList {
+	for _, entry := range byValue {
 		if !isSelectable(entry.Id) {
 			continue
 		}
