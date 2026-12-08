@@ -223,7 +223,7 @@ func (cs *ContractState) handleUnmap(instructions *TransferParams, homeRefund bo
 		return cs.enqueueUnmap(env, from, instructions, amount, vscFee, prelimRequired)
 	}
 
-	plan, held, err := cs.planUnmap(instructions.To, amount, vscFee, utxoSelectionAmount, instructions.DeductFee, instructions.MaxFee)
+	plan, held, err := cs.planUnmap(instructions.To, amount, vscFee, utxoSelectionAmount, instructions.DeductFee, instructions.MaxFee, homeRefund)
 	if err != nil {
 		if held && queueable {
 			return cs.enqueueUnmap(env, from, instructions, amount, vscFee, prelimRequired)
@@ -362,7 +362,9 @@ func (cs *ContractState) dustFreeDeductBuild(to, changeAddress string, sel int64
 // that the selection failed while coins were skipped only because they are held for now
 // (reserved by a spend in flight, or on a superseded generation awaiting its sweep), the
 // one failure the withdrawal queue treats as "not yet" rather than "no".
-func (cs *ContractState) planUnmap(to string, amount, vscFee, utxoSelectionAmount int64, deductFee bool, maxFee *int64) (*unmapPlan, bool, error) {
+// refund marks a sendHome (homeRefund): the payer is a refund hold and `amount` is
+// what the address may draw, so the debit is capped at it (see the end).
+func (cs *ContractState) planUnmap(to string, amount, vscFee, utxoSelectionAmount int64, deductFee bool, maxFee *int64, refund bool) (*unmapPlan, bool, error) {
 	inputUtxoIds, totalInputAmt, held, err := cs.getInputUtxoIds(utxoSelectionAmount)
 	if err != nil {
 		return nil, held, ce.Prepend(err, "error getting input utxos")
@@ -434,7 +436,14 @@ func (cs *ContractState) planUnmap(to string, amount, vscFee, utxoSelectionAmoun
 	// output adds to the size fee, so at a high fee rate the second build can pass a
 	// max_fee the first one met. Otherwise the first build stands.
 	if deductFee && len(tx.TxOut) == 1 {
-		if alt, ok := cs.dustFreeDeductBuild(to, changeAddress, utxoSelectionAmount, len(inputUtxoIds)); ok {
+		// A refund may take more coins than the first build: without a change
+		// output it would draw more than the address holds (the cap below), and
+		// its caller pays the RC.
+		maxInputs := len(inputUtxoIds)
+		if refund {
+			maxInputs = constants.MaxUnmapInputs
+		}
+		if alt, ok := cs.dustFreeDeductBuild(to, changeAddress, utxoSelectionAmount, maxInputs); ok {
 			altTotal, err := safeAdd64(vscFee, alt.btcFee)
 			if err == nil && (maxFee == nil || altTotal <= *maxFee) {
 				inputUtxoIds, inputUtxos, tx, witnessScripts, btcFee, sendAmount = alt.inputIds, alt.inputUtxos, alt.tx, alt.witnessScripts, alt.btcFee, alt.sendAmount
@@ -484,6 +493,37 @@ func (cs *ContractState) planUnmap(to string, amount, vscFee, utxoSelectionAmoun
 		if err != nil {
 			return nil, false, ce.WrapContractError(ce.ErrArithmetic, err, "error computing final amount")
 		}
+	}
+
+	// BTC-REFUND-POOL-OVERDRAFT-1: a refund never draws more than `amount`, the
+	// address's own refund. It is paid from the pooled hold (system:btc-refund),
+	// so anything above it came out of other addresses' refunds (R2b: A held
+	// 9,348 and was debited 9,378). Over it means sub-dust change burned to the
+	// miner (no change output: the build above already took more coins to keep
+	// one) or, rarely, a true miner fee above the estimate. With a change output
+	// the excess moves from the payment into the change: the address is sent a
+	// little less and keeps the rest as refundable. Without one the refund is
+	// refused and nothing moves; the bot retries it every cycle.
+	if refund && deductFee && finalAmt > amount && len(tx.TxOut) >= 2 {
+		total := int64(0)
+		for _, u := range inputUtxos {
+			total += u.Amount
+		}
+		lower := sendAmount - (finalAmt - amount)
+		if lower > dustThreshold {
+			t2, w2, f2, err := cs.buildSpendTransaction(inputUtxos, total, to, changeAddress, lower)
+			if err == nil && len(t2.TxOut) >= 2 {
+				if fa, err := safeAdd64(vscFee, lower); err == nil {
+					if fa, err = safeAdd64(fa, f2); err == nil {
+						tx, witnessScripts, btcFee, sendAmount, finalAmt = t2, w2, f2, lower, fa
+					}
+				}
+			}
+		}
+	}
+	if refund && finalAmt > amount {
+		return nil, false, ce.NewContractError(ce.ErrBalance,
+			"this refund cannot be built yet without drawing more than it holds; it is retried")
 	}
 
 	return &unmapPlan{

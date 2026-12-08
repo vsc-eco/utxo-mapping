@@ -517,7 +517,7 @@ func (cs *ContractState) payQueuedUnmap(q *QueuedUnmap) (int, string) {
 	if err != nil {
 		return queueRefund, err.Error()
 	}
-	plan, held, err := cs.planUnmap(q.To, q.Amount, q.VscFee, sel, q.DeductFee, q.MaxFee)
+	plan, held, err := cs.planUnmap(q.To, q.Amount, q.VscFee, sel, q.DeductFee, q.MaxFee, false)
 	if err != nil {
 		if held {
 			return queueWait, err.Error()
