@@ -546,6 +546,11 @@ func SendHome(input *string) *string {
 //go:wasmexport releaseHold
 func ReleaseHold(input *string) *string {
 	checkNoReentry("releaseHold")
+	// BTC-RELEASEHOLD-POSTING-1: the owner with ACTIVE authority, like every
+	// other owner export. HandleReleaseHold compared only the Caller, which a
+	// posting-only signature also sets, so the owner's posting key could move
+	// any held deposit to an account of its choice.
+	checkOwner()
 	if input == nil || *input == "" {
 		ce.CustomAbort(ce.NewContractError(ce.ErrInput, "releaseHold requires o=<txid>:<vout>&to=<address>"))
 	}
