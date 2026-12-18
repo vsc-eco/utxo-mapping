@@ -39,6 +39,12 @@ func buildSwapInstruction(params *url.Values, recipient, assetOut string, amount
 	if g, err := strconv.ParseUint(params.Get(constants.PayoutGasLimitKey), 10, 64); err == nil && g > 0 {
 		instruction.PayoutGasLimit = g
 	}
+	// AFFILIATE-HBD-1: the interface's fee, checked at registration (feeHoldReason).
+	if r, err := strconv.ParseUint(params.Get(constants.RefBpsKey), 10, 64); err == nil && r > 0 {
+		b := params.Get(constants.BeneficiaryKey)
+		instruction.Beneficiary = &b
+		instruction.RefBps = &r
+	}
 	return instruction
 }
 

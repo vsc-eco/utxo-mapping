@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/btcsuite/btcd/chaincfg"
@@ -211,6 +212,27 @@ func (cs *ContractState) depositAddressGenerations() []depositVaultKeys {
 	return out
 }
 
+// feeHoldReason is why a swap's interface fee (AFFILIATE-HBD-1) cannot be
+// carried out, or "": a ref_bps that is not a number or is above the router's
+// cap, or a fee with no Magi beneficiary. Such a swap is held like any other
+// instruction the contract cannot carry out, rather than run without the fee
+// or refused by the router after the BTC has arrived.
+func feeHoldReason(params url.Values) string {
+	if !params.Has(constants.RefBpsKey) {
+		return ""
+	}
+	r, err := strconv.ParseUint(params.Get(constants.RefBpsKey), 10, 64)
+	switch {
+	case err != nil:
+		return "ref_bps is not a number"
+	case r > constants.MaxRefBps:
+		return "ref_bps is above " + strconv.Itoa(constants.MaxRefBps)
+	case r > 0 && sdk.VerifyAddress(params.Get(constants.BeneficiaryKey)) == string(sdk.AddressDomainUnknown):
+		return "beneficiary is not a magi address"
+	}
+	return ""
+}
+
 func (cs *ContractState) parseInstructions(
 	instrs []string,
 	networkParams *chaincfg.Params,
@@ -250,6 +272,11 @@ func (cs *ContractState) parseInstructions(
 			}
 		default:
 			mappingType, holdReason = MapHold, "no deposit_to or swap_to"
+		}
+		if mappingType == MapSwap {
+			if reason := feeHoldReason(params); reason != "" {
+				mappingType, holdReason = MapHold, reason
+			}
 		}
 		refundKind, refundAccount, refundBtcAddr := RefundNone, "", ""
 		if mappingType == MapSwap {
