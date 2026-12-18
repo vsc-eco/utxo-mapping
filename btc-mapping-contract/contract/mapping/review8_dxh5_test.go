@@ -52,3 +52,24 @@ func TestReview8_DXH5_MinAmountOutForwardedAndSerialized(t *testing.T) {
 		t.Fatalf("omitted bound must not appear in JSON, got %s", js2)
 	}
 }
+
+// AFFILIATE-HBD-1 (owner 12-18): the interface's fee (beneficiary, ref_bps)
+// reaches the router; the router takes it once at the swap's HBD point. A
+// ref_bps of 0, or none, sends no fee fields at all.
+func TestAffiliateHBD1_FeeForwardedAndSerialized(t *testing.T) {
+	p := mustParse(t, "swap_to=hive:alice&swap_asset_out=hbd&min_amount_out=90000&beneficiary=hive:altera.app&ref_bps=25")
+	js, err := tinyjson.Marshal(buildSwapInstruction(p, "hive:alice", "hbd", 100000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), `"beneficiary":"hive:altera.app","ref_bps":25`) {
+		t.Fatalf("the fee must reach the router, got %s", js)
+	}
+	for _, q := range []string{"swap_to=hive:alice&swap_asset_out=hbd", "swap_to=hive:alice&swap_asset_out=hbd&beneficiary=hive:altera.app&ref_bps=0",
+		"swap_to=hive:alice&swap_asset_out=hbd&beneficiary=hive:altera.app"} {
+		js, _ := tinyjson.Marshal(buildSwapInstruction(mustParse(t, q), "hive:alice", "hbd", 100000))
+		if strings.Contains(string(js), "ref_bps") || strings.Contains(string(js), "beneficiary") {
+			t.Fatalf("%q: no fee asked, got %s", q, js)
+		}
+	}
+}

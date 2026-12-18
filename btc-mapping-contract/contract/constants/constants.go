@@ -298,6 +298,15 @@ const (
 	// PayoutGasLimitKey (an ETH payout only): the Ethereum gas limit the client
 	// sized for the recipient; passed to the router, bounded by the EVM bridge.
 	PayoutGasLimitKey = "payout_gas_limit"
+	// BeneficiaryKey and RefBpsKey (AFFILIATE-HBD-1): the interface's fee, as
+	// THORChain's affiliate and Chainflip's broker fee. Part of the hashed
+	// instruction like the rest, so only the depositor sets it. The router takes
+	// it once, at the swap's HBD point.
+	BeneficiaryKey = "beneficiary"
+	RefBpsKey      = "ref_bps"
+	// MaxRefBps is the router's cap (dex-router-v2 maxAffiliateBps): THORChain's
+	// per-swap affiliate cap and Chainflip's broker cap, 1,000 bps.
+	MaxRefBps = 1000
 )
 
 // RefundablePrefix + <btc address> holds the sats refunded to that address's Magi
