@@ -471,6 +471,11 @@ const VaultOperatorKey = "vaultop"
 
 const BlockPrefix = "b" + DirPathDelimiter
 
+// FeeRateWindowKey holds the last three fee rates the oracle reported, oldest
+// first (three int64 BE); the stored BaseFeeRate is their median
+// (mapping.NextBaseFeeRate). Absent until the first relay after BTC-FEE-SPIKE-1.
+const FeeRateWindowKey = "fr"
+
 // MaxBaseFeeRate caps the base fee rate at 500 sats/vbyte.
 // Pentest finding BTC-C6: the previous 1000 sat/vbyte ceiling
 // only protected against int overflow — within that range a
