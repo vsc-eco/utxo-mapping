@@ -298,6 +298,12 @@ const (
 	// PayoutGasLimitKey (an ETH payout only): the Ethereum gas limit the client
 	// sized for the recipient; passed to the router, bounded by the EVM bridge.
 	PayoutGasLimitKey = "payout_gas_limit"
+	// MaxFeeKey (an Ethereum payout only): the most the depositor lets that
+	// payout pay for gas, in wei. The deposit is confirmed an hour or more after
+	// it was signed for, so without it whatever gas costs then is taken. Passed to
+	// the router; a payout above it is refused and the swap goes back to the
+	// sender.
+	MaxFeeKey = "max_fee"
 	// BeneficiaryKey and RefBpsKey (AFFILIATE-HBD-1): the interface's fee, as
 	// THORChain's affiliate and Chainflip's broker fee. Part of the hashed
 	// instruction like the rest, so only the depositor sets it. The router takes

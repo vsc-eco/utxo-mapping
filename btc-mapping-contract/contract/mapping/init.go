@@ -233,6 +233,19 @@ func feeHoldReason(params url.Values) string {
 	return ""
 }
 
+// maxFeeHoldReason is why a swap's max_fee cannot be honoured, or "": a limit
+// that is not a whole positive amount the router reads. Such a swap is held
+// rather than run without the limit its depositor asked for.
+func maxFeeHoldReason(params url.Values) string {
+	if !params.Has(constants.MaxFeeKey) {
+		return ""
+	}
+	if f, err := strconv.ParseInt(params.Get(constants.MaxFeeKey), 10, 64); err != nil || f <= 0 {
+		return "max_fee is not a positive amount"
+	}
+	return ""
+}
+
 func (cs *ContractState) parseInstructions(
 	instrs []string,
 	networkParams *chaincfg.Params,
@@ -275,6 +288,8 @@ func (cs *ContractState) parseInstructions(
 		}
 		if mappingType == MapSwap {
 			if reason := feeHoldReason(params); reason != "" {
+				mappingType, holdReason = MapHold, reason
+			} else if reason := maxFeeHoldReason(params); reason != "" {
 				mappingType, holdReason = MapHold, reason
 			}
 		}

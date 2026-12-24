@@ -733,6 +733,16 @@ func tinyjsonA043f2bcDecodeBtcMappingContractContractMappingTinyjsonTmp8(in *jle
 			out.DestinationChain = string(in.String())
 		case "payout_gas_limit":
 			out.PayoutGasLimit = uint64(in.Uint64())
+		case "max_fee":
+			if in.IsNull() {
+				in.Skip()
+				out.MaxFee = nil
+			} else {
+				if out.MaxFee == nil {
+					out.MaxFee = new(int64)
+				}
+				*out.MaxFee = int64(in.Int64())
+			}
 		default:
 			in.SkipRecursive()
 		}
@@ -825,6 +835,11 @@ func tinyjsonA043f2bcEncodeBtcMappingContractContractMappingTinyjsonTmp8(out *jw
 		const prefix string = ",\"payout_gas_limit\":"
 		out.RawString(prefix)
 		out.Uint64(uint64(in.PayoutGasLimit))
+	}
+	if in.MaxFee != nil {
+		const prefix string = ",\"max_fee\":"
+		out.RawString(prefix)
+		out.Int64(int64(*in.MaxFee))
 	}
 	out.RawByte('}')
 }
