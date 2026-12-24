@@ -353,6 +353,7 @@ type DexInstruction struct {
 	AmountIn         string            `json:"amount_in"`
 	DestinationChain string            `json:"destination_chain,omitempty"`
 	PayoutGasLimit   uint64            `json:"payout_gas_limit,omitempty"`
+	MaxFee           *int64            `json:"max_fee,omitempty"`
 }
 
 // ProveSenderParams proves who sent a deposit (proveSender): the deposit

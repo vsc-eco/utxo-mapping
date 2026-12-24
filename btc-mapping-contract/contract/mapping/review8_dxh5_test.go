@@ -73,3 +73,20 @@ func TestAffiliateHBD1_FeeForwardedAndSerialized(t *testing.T) {
 		}
 	}
 }
+
+// The depositor's limit on what an Ethereum payout pays for gas (max_fee)
+// reaches the router as the whole number it reads; without one no field is sent.
+func TestMaxFee_ForwardedAndSerialized(t *testing.T) {
+	p := mustParse(t, "swap_to=hive:alice&swap_asset_out=eth&min_amount_out=90000&destination_chain=ETH&max_fee=300000000000000")
+	js, err := tinyjson.Marshal(buildSwapInstruction(p, "hive:alice", "eth", 100000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), `"max_fee":300000000000000`) {
+		t.Fatalf("the limit must reach the router, got %s", js)
+	}
+	js2, _ := tinyjson.Marshal(buildSwapInstruction(mustParse(t, "swap_to=hive:alice&swap_asset_out=eth&min_amount_out=1"), "hive:alice", "eth", 100000))
+	if strings.Contains(string(js2), "max_fee") {
+		t.Fatalf("no limit was asked for, got %s", js2)
+	}
+}
