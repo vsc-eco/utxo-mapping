@@ -309,17 +309,14 @@ func AddBlocks(addBlocksInput *string) *string {
 	if err != nil {
 		ce.CustomAbort(err)
 	}
-	latestFee := addBlocksObj.LatestFee
-	// LatestFee is a signed int64. Clamp any non-positive oracle value to 1 so a
-	// zero (or negative, e.g. an oracle integer-underflow bug) fee rate is never
-	// persisted as a corrupt BaseFeeRate. The `<= 0` guard subsumes the old `== 0`
-	// case and matches the consumption-side clampedFeeRate lower bound of 1.
-	if latestFee <= 0 {
-		latestFee = 1
-	}
-	systemSupply.BaseFeeRate = latestFee
+	// LatestFee is a signed int64: a zero or negative value (e.g. an oracle
+	// integer-underflow bug) counts as 1, so a corrupt BaseFeeRate is never
+	// persisted; it matches the consumption-side clampedFeeRate lower bound of 1.
+	// What is stored is the median of the last three reports (BTC-FEE-SPIKE-1).
+	systemSupply.BaseFeeRate = mapping.NextBaseFeeRate(systemSupply.BaseFeeRate, addBlocksObj.LatestFee)
 	mapping.SaveSupplyToState(systemSupply)
-	resultBuilder.WriteString(", base fee: " + strconv.FormatInt(systemSupply.BaseFeeRate, 10))
+	resultBuilder.WriteString(", base fee: " + strconv.FormatInt(systemSupply.BaseFeeRate, 10) +
+		" (oracle: " + strconv.FormatInt(addBlocksObj.LatestFee, 10) + ")")
 
 	return mapping.StrPtr(resultBuilder.String())
 }

@@ -195,9 +195,10 @@ func TestC7_AddBlocksZeroFeeClampedToOne(t *testing.T) {
 		"a zero latest_fee must remain clamped to 1 (original guard preserved)")
 }
 
-// TestC7_AddBlocksPositiveFeePassesThrough is the don't-break-anything guard:
-// a normal positive fee must be stored verbatim, unaffected by the clamp.
-func TestC7_AddBlocksPositiveFeePassesThrough(t *testing.T) {
+// TestC7_AddBlocksPositiveFeeIsKept is the don't-break-anything guard: a normal
+// positive fee is kept as reported (in the window of the last three reports,
+// BTC-FEE-SPIKE-1), and is the stored rate from its second report on.
+func TestC7_AddBlocksPositiveFeeIsKept(t *testing.T) {
 	ct := test_utils.NewContractTest()
 	t.Cleanup(func() { ct.DataLayer.Stop() })
 	contractId := "posfee_contract"
@@ -206,7 +207,12 @@ func TestC7_AddBlocksPositiveFeePassesThrough(t *testing.T) {
 
 	r := addBlocksWithFee(t, &ct, contractId, "6")
 	require.True(t, r.Success, "addBlocks must succeed with positive fee: %s %s", r.Err, r.ErrMsg)
+	assert.Equal(t, int64(1), readBaseFeeRate(t, &ct, contractId), "a first report far from the stored rate must wait for a second")
+	assert.Equal(t, []int64{1, 1, 6}, feeWindow(&ct, contractId))
 
-	assert.Equal(t, int64(6), readBaseFeeRate(t, &ct, contractId),
-		"a positive latest_fee must pass through unchanged")
+	seedChainOnly(t, &ct, contractId)
+	r = addBlocksWithFee(t, &ct, contractId, "6")
+	require.True(t, r.Success, "%s %s", r.Err, r.ErrMsg)
+	assert.Equal(t, int64(6), readBaseFeeRate(t, &ct, contractId), "two reports of 6 are the rate")
+	assert.Equal(t, []int64{1, 6, 6}, feeWindow(&ct, contractId))
 }
