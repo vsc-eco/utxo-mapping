@@ -216,7 +216,7 @@ func (cs *ContractState) handleUnmap(instructions *TransferParams, homeRefund bo
 	// Self-heal: a non-empty queue with nothing in flight has no settle coming to drain it
 	// (refunds used up the last settle's cap, or it ran while paused). Drain it here, paid by
 	// this caller, before deciding; only this stranded state costs a requester extra.
-	if queueable && len(cs.TxSpendsList) == 0 && unmapQueueLength() > 0 {
+	if queueable && unmapQueueLength() > 0 && !spendInFlight() {
 		cs.drainUnmapQueue(constants.MaxQueuePlansPerSettle)
 	}
 	if queueable && unmapQueueLength() > 0 {
@@ -1039,9 +1039,11 @@ func HandleTransfer(instructions *TransferParams) error {
 		return ce.NewContractError(ce.ErrInput, "amount must be positive")
 	}
 
-	if sdk.VerifyAddress(instructions.To) == "unknown" {
+	to := btcAccount(instructions.To)
+	if sdk.VerifyAddress(to) == "unknown" {
 		return ce.NewContractError(ce.ErrInput, "invalid recipient address \""+instructions.To+"\"")
 	}
+	instructions.To = to
 
 	from := instructions.From
 	if from == "" {

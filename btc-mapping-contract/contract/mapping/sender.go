@@ -101,6 +101,9 @@ func (cs *ContractState) HandleProveSender(p *ProveSenderParams) (string, error)
 		if pending <= 0 {
 			continue
 		}
+		if err := requireSwept(op, pending); err != nil {
+			return "", err
+		}
 		heldKey := constants.RefundHoldPrefix + op
 		amount := getRecordAmount(heldKey)
 		if amount > pending {

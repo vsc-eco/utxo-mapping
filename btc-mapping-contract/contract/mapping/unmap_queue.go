@@ -612,7 +612,7 @@ func (cs *ContractState) drainUnmapQueue(maxPlans int) {
 	if head == tail {
 		return
 	}
-	if p := sdk.StateGetObject(constants.PausedKey); p != nil && *p != "" {
+	if p := sdk.StateGetObject(constants.PausedKey); (p != nil && *p != "") || TheftHalted() {
 		return
 	}
 	start := head

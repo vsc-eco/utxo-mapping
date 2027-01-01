@@ -269,7 +269,7 @@ func (cs *ContractState) getInputUtxoIds(amount int64) ([]uint16, int64, bool, e
 		}
 		if entry.Id >= constants.UtxoConfirmedPoolStart {
 			if len(inputs) >= constants.MaxUnmapInputs {
-				return nil, 0, false, errUnmapTooManyInputs
+				return nil, 0, held, errUnmapTooManyInputs // the large coins may only be held for now
 			}
 			inputs = append(inputs, entry.Id)
 			accAmount, err = safeAdd64(accAmount, entry.Amount)
@@ -297,7 +297,7 @@ func (cs *ContractState) getInputUtxoIds(amount int64) ([]uint16, int64, bool, e
 	// uses unconfirmed txs only if all confirmed txs are insufficient
 	for _, u := range unconfirmedTxs {
 		if len(inputs) >= constants.MaxUnmapInputs {
-			return nil, 0, false, errUnmapTooManyInputs
+			return nil, 0, held, errUnmapTooManyInputs
 		}
 		inputs = append(inputs, u.id)
 		accAmount, err = safeAdd64(accAmount, u.amount)
@@ -429,6 +429,11 @@ func (cs *ContractState) buildSpendTransaction(
 	}
 
 	destTxOut := wire.NewTxOut(sendAmount, destScript)
+	// Bitcoin Core asks for 576 sats at a raw public key: below it no usual node relays the
+	// spend.
+	if !txscript.IsWitnessProgram(destScript) && sendAmount < 3*int64(destTxOut.SerializeSize()+148) {
+		return nil, nil, 0, ce.NewContractError(ce.ErrInput, "amount below the least Bitcoin nodes relay to this kind of address")
+	}
 	tx.AddTxOut(destTxOut)
 
 	baseSize := int64(tx.SerializeSize())

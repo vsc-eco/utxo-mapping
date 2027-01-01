@@ -270,13 +270,13 @@ func (cs *ContractState) parseInstructions(
 			params = url.Values{}
 			mappingType, holdReason = MapHold, "instruction does not parse"
 		case params.Has(constants.DepositToKey):
-			recipient = params.Get(constants.DepositToKey)
+			recipient = btcAccount(params.Get(constants.DepositToKey))
 			mappingType = MapDeposit
 			if sdk.VerifyAddress(recipient) == string(sdk.AddressDomainUnknown) {
 				mappingType, holdReason = MapHold, "deposit_to is not a magi address"
 			}
 		case params.Has(constants.SwapToKey):
-			recipient = params.Get(constants.SwapToKey)
+			recipient = btcAccount(params.Get(constants.SwapToKey))
 			mappingType = MapSwap
 			if strings.ToLower(params.Get(constants.DestinationChainKey)) == "btc" {
 				mappingType, holdReason = MapHold, "output network cannot be btc"

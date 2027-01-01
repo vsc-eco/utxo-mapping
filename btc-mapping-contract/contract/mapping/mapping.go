@@ -91,15 +91,9 @@ func (ms *MappingState) indexOutputs(msgTx *wire.MsgTx) ([]Utxo, error) {
 					strconv.FormatInt(txOut.Value, 10)+" > "+
 					strconv.FormatInt(constants.MaxUtxoAmount, 10)+")")
 			}
-			// V-1 dust-escape prevention (INERT-GATED): once rotation has happened at least
-			// once (a superseded generation exists), never credit a sub-MinDepositSats
-			// output — it can never be swept economically and, landed on a superseded gen,
-			// would permanently deadlock rotation (NN#3). A per-output SKIP, not a tx abort:
-			// a tx with one legit + one dust output must still credit the legit one. Gated on
-			// hasSupersededGen so a pre-rotation deploy's map behavior is BYTE-IDENTICAL to
-			// before this slice (see constants.MinDepositSats doc + BUILD-MAP §4/§7 — this is
-			// the one deliberately non-inert-once-rotated behavior change, by design).
-			if hasSupersededGen(ms.Vaults) && txOut.Value < constants.MinDepositSats {
+			// V-1 dust floor: a sub-MinDepositSats output is not credited. A per-output SKIP,
+			// not a tx abort: a tx with one legit + one dust output still credits the legit one.
+			if txOut.Value < constants.MinDepositSats {
 				sdk.Log("dust-skip|addr=" + addr + "|sats=" + strconv.FormatInt(txOut.Value, 10))
 				continue
 			}
@@ -233,6 +227,8 @@ func (ms *MappingState) processUtxos(relevantUtxos []Utxo, from string, blockHei
 	totalMapped := int64(0)
 	env := sdk.GetEnv()
 	routerId := ""
+	var notSwept error
+	credited := false
 
 	// Load existing observed list for this block height (may already have entries
 	// from a prior map call against the same block).
@@ -253,29 +249,52 @@ func (ms *MappingState) processUtxos(relevantUtxos []Utxo, from string, blockHei
 			if err != nil {
 				return ce.WrapContractError(ce.ErrInput, err, "error creating observed entry")
 			}
+			label := outpointLabel(utxo.TxId, utxo.Vout)
+			late := metadata.Type != MapHold && ms.paidAfterReplaced(utxo.Generation, blockHeight)
+			held := false // already in the vault's books, on the hold account
 			if isObserved(observedList, entry) {
-				continue
+				if held = late && heldUntilSwept(label, utxo.Amount); !held {
+					continue
+				}
+				if err := requireSwept(label, utxo.Amount); err != nil {
+					notSwept = err
+					continue
+				}
+				if err := takeFromHold(label, utxo.Amount); err != nil {
+					return err
+				}
 			}
+			credited = true
 
-			utxoInternalId, err := ms.allocateConfirmedId()
-			if err != nil {
-				return err
+			kind, holdReason := metadata.Type, metadata.HoldReason
+			if held {
+				sdk.Log(createTransferLog(constants.RefundHoldAccount, metadata.Recipient, utxo.Amount))
+			} else {
+				utxoInternalId, err := ms.allocateConfirmedId()
+				if err != nil {
+					return err
+				}
+				ms.UtxoList = append(ms.UtxoList, UtxoRegistryEntry{Id: utxoInternalId, Amount: utxo.Amount})
+				saveUtxo(utxoInternalId, &utxo)
+
+				// Mark observed, and PERSIST it before the switch below, which is
+				// the only thing in this function that can call another contract
+				// (15a). Defence in depth behind the guard: the dedup check that
+				// protects this output from being credited twice reads STATE, so
+				// leaving the entry in memory until after the loop is what made a
+				// re-entrant map able to credit it again. Writing it now means the
+				// window does not depend on the guard being correct.
+				observedList = append(observedList, entry)
+				saveObservedList(blockHeight, observedList)
+
+				creditTo := metadata.Recipient
+				if late {
+					// indexers add up balances from the map log, so it names the hold
+					kind, holdReason, creditTo = MapHold, "paid to a replaced vault", constants.RefundHoldAccount
+				}
+				sdk.Log(createMapLog(from, creditTo, utxo.Amount))
 			}
-			ms.UtxoList = append(ms.UtxoList, UtxoRegistryEntry{Id: utxoInternalId, Amount: utxo.Amount})
-			saveUtxo(utxoInternalId, &utxo)
-
-			// Mark observed, and PERSIST it before the switch below, which is
-			// the only thing in this function that can call another contract
-			// (15a). Defence in depth behind the guard: the dedup check that
-			// protects this output from being credited twice reads STATE, so
-			// leaving the entry in memory until after the loop is what made a
-			// re-entrant map able to credit it again. Writing it now means the
-			// window does not depend on the guard being correct.
-			observedList = append(observedList, entry)
-			saveObservedList(blockHeight, observedList)
-
-			sdk.Log(createMapLog(from, metadata.Recipient, utxo.Amount))
-			switch metadata.Type {
+			switch kind {
 			case MapDeposit:
 				// increment balance for recipient account (vsc account not btc account)
 				// alread verified that this addresss is valid on VSC
@@ -337,7 +356,7 @@ func (ms *MappingState) processUtxos(relevantUtxos []Utxo, from string, blockHei
 				if unusable != "" {
 					// Back to the sender (refund_to), or held: never to swap_to, which
 					// may be a third party (an exchange, a payment processor).
-					if err := refundDepositSwap(metadata, utxo.Amount, unusable, outpointLabel(utxo.TxId, utxo.Vout)); err != nil {
+					if err := refundDepositSwap(metadata, utxo.Amount, unusable, label); err != nil {
 						return err
 					}
 					sdk.Log("deposit-swap not attempted (" + unusable + "); " +
@@ -460,7 +479,7 @@ func (ms *MappingState) processUtxos(relevantUtxos []Utxo, from string, blockHei
 							return ce.NewContractError(ce.ErrStateAccess, "swap refund: contract balance underflow")
 						}
 						setAccBal(selfAddr, selfBal-unspentAllowance)
-						if err := refundDepositSwap(metadata, unspentAllowance, routerFailure, outpointLabel(utxo.TxId, utxo.Vout)); err != nil {
+						if err := refundDepositSwap(metadata, unspentAllowance, routerFailure, label); err != nil {
 							return err
 						}
 					}
@@ -468,11 +487,17 @@ func (ms *MappingState) processUtxos(relevantUtxos []Utxo, from string, blockHei
 						refundWording(metadata, unspentAllowance, "refunded", "unspent "))
 				}
 			case MapHold:
-				if err := holdDeposit(utxo.Amount, metadata.HoldReason, outpointLabel(utxo.TxId, utxo.Vout)); err != nil {
+				if err := holdDeposit(utxo.Amount, holdReason, label); err != nil {
 					return err
+				}
+				if late { // it goes to its recipient after the sweep, not back to the sender
+					setRecordAmount(constants.SenderPendingPrefix+label, 0)
 				}
 			default:
 				// should never happen
+				continue
+			}
+			if held { // counted when it was held
 				continue
 			}
 			// This increments in all cases, since BTC is always mapped onto VSC
@@ -481,6 +506,10 @@ func (ms *MappingState) processUtxos(relevantUtxos []Utxo, from string, blockHei
 				return ce.WrapContractError(ce.ErrArithmetic, err, "error accumulating mapped amount")
 			}
 		}
+	}
+
+	if !credited && notSwept != nil {
+		return notSwept
 	}
 
 	// 15a: the observed list is NOT written back here any more. Each entry is

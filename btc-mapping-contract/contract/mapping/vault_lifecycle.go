@@ -359,13 +359,24 @@ func firstVaultWithStatus(vaults VaultRegistry, status VaultStatus) int {
 // exactly like firstVaultWithStatus on the normal path. This relies on fundedGenerations
 // returning a NON-nil (possibly empty) map whenever it DID scan -- so a scanned
 // all-empty state reads as "no funded gen" (membership miss), never as nil/all-funded.
+//
+// The newest goes first. While the next key waits, a vault with late payments only is left
+// for after the change (same rule as the EVM bridge).
 func firstFundedVaultWithStatus(vaults VaultRegistry, status VaultStatus, funded map[uint32]bool) int {
-	for i := range vaults {
-		if vaults[i].Status == status && (funded == nil || funded[vaults[i].Generation]) {
+	keyWaits := firstVaultWithStatus(vaults, VaultStatusPending) >= 0
+	for i := len(vaults) - 1; i >= 0; i-- {
+		if vaults[i].Status == status && (funded == nil || funded[vaults[i].Generation]) &&
+			!(keyWaits && holdsLateOnly(&vaults[i])) {
 			return i
 		}
 	}
 	return -1
+}
+
+// holdsLateOnly: what superseded v holds came in late, it was empty once
+// (InactiveHeight). After 7 days one whose first sweeps are built counts as such too.
+func holdsLateOnly(v *Vault) bool {
+	return v.InactiveHeight != 0 || v.Status == VaultStatusDraining && currentLastHeight() >= v.RetiredHeight+7*144
 }
 
 func countVaultsWithStatus(vaults VaultRegistry, status VaultStatus) int {
@@ -617,7 +628,7 @@ func pendingUnmapOnGeneration(gen uint32) (string, bool) {
 // the active gen (lineage); post-condition exactly ONE active vault. Any failure
 // aborts the tx -> the live vault keeps working. Returns (activatedGen, retiredGen,
 // hadPredecessor).
-func ActivatePendingGeneration(height uint32) (uint32, uint32, bool, error) {
+func ActivatePendingGeneration(height uint32, strandSweep bool) (uint32, uint32, bool, error) {
 	FoldLegacyGen0IfNeeded()
 	vaults, nextGen, activeGen, err := LoadVaultState()
 	if err != nil {
@@ -697,6 +708,14 @@ func ActivatePendingGeneration(height uint32) (uint32, uint32, bool, error) {
 					" still has an in-flight unmap ("+txid+") whose signature may not be issued - "+
 					"settle it first (confirmSpend, or redriveSpend then confirm) so it cannot be "+
 					"stranded when the key retires (F1)")
+		}
+		// A sweep pays the vault in use when
+		// it was built, and nodes sign only one to the vault in use now. Activating while one
+		// is open would leave it unsigned, so activateKey waits until it has settled.
+		if raw := sdk.StateGetObject(constants.MigrationSweepRegistryKey); raw != nil && *raw != "" && !strandSweep {
+			return 0, 0, false, ce.NewContractError(ce.ErrTransaction,
+				"cannot activate: the sweep of an older vault has not settled yet, activating now would strand it. "+
+					"Wait for its confirmSpend, then activate again (only if it can never settle: {\"strand_sweep\":true})")
 		}
 		vaults[oldActiveIdx].Status = VaultStatusRetiring
 		vaults[oldActiveIdx].RetiredHeight = height
@@ -891,7 +910,7 @@ func ReconcileRetiringVaults(height uint32, networkMode string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	funded, err := fundedGenerations()
+	funded, err := fundedGenerations(nil)
 	if err != nil {
 		return "", err
 	}
@@ -945,7 +964,8 @@ func ReconcileRetiringVaults(height uint32, networkMode string) (string, error) 
 // UTXO in the registry. The returned map is for keyed LOOKUPS only (never ranged) →
 // determinism-safe. Mirrors AnyFundedSupersededGen's scan (loadUtxo per registry entry).
 // An empty/absent registry → empty set (every superseded gen is then registry-empty).
-func fundedGenerations() (map[uint32]bool, error) {
+// Coins in skip do not count (nil: all count).
+func fundedGenerations(skip map[uint16]struct{}) (map[uint32]bool, error) {
 	funded := make(map[uint32]bool)
 	utxoState := sdk.StateGetObject(constants.UtxoRegistryKey)
 	if utxoState == nil || len(*utxoState) == 0 {
@@ -956,6 +976,9 @@ func fundedGenerations() (map[uint32]bool, error) {
 		return nil, ce.NewContractError(ce.ErrStateAccess, "error decoding utxo registry: "+err.Error())
 	}
 	for i := range utxos {
+		if _, out := skip[utxos[i].Id]; out {
+			continue
+		}
 		u, lerr := loadUtxo(utxos[i].Id)
 		if lerr != nil {
 			return nil, lerr

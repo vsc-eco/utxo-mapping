@@ -293,6 +293,7 @@ func TestWQ1_QueueCapAndDrainCap(t *testing.T) {
 	// Cap: a full queue (seeded bounds) refuses, with no debit. A placeholder spend in flight
 	// keeps the self-heal (which would step over the seeded holes) out of the way.
 	ct.StateSet(contractId, constants.TxSpendsRegistryKey, string(mapping.MarshalTxSpendsRegistry(mapping.TxSpendsRegistry{strings.Repeat("ee", 32)})))
+	ct.StateSet(contractId, constants.PendingSpendFloorKey, "100")
 	wqSetBounds(ct, contractId, 0, constants.MaxQueuedUnmaps)
 	full := wqUnmap(t, ct, contractId, user, 100_000)
 	require.False(t, full.Success)
@@ -308,6 +309,7 @@ func TestWQ1_QueueCapAndDrainCap(t *testing.T) {
 	require.Equal(t, int64(900_000), wqBal(t, ct, contractId, user))
 	ct.StateSet(contractId, constants.UnmapQueueKey, "")
 	ct.StateSet(contractId, constants.TxSpendsRegistryKey, "")
+	ct.StateSet(contractId, constants.PendingSpendFloorKey, "")
 
 	// Five queued withdrawals (each waits behind the first: FIFO). The settle plans 4 (the
 	// cap), the drain the fifth. One per account (F-1), so the first four are distinct

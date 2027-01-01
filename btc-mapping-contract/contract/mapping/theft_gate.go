@@ -137,6 +137,12 @@ func (cs *ContractState) HandleReportUnauthorizedSpend(txData *VerificationReque
 	return nil
 }
 
+// TheftHalted: a theft report is open, the owner has not cleared it yet.
+func TheftHalted() bool {
+	h := sdk.StateGetObject(constants.BtcTheftHaltKey)
+	return h != nil && *h != ""
+}
+
 // AcknowledgeTheftEvidence is clearTheftHalt's half of THEFT-CLEAR-REARM-1: every
 // rogue spend reported since the last clear is acknowledged, so a report of the same
 // tx no longer trips; a different rogue spend still does.
