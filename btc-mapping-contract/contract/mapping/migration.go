@@ -5,6 +5,7 @@ import (
 	ce "btc-mapping-contract/contract/contracterrors"
 	"btc-mapping-contract/sdk"
 	"bytes"
+	"cmp"
 	"slices"
 	"strconv"
 
@@ -113,8 +114,10 @@ func (cs *ContractState) trancheAmounts(ids []uint16) []int64 {
 // pool; false admits legacy unconfirmed-pool ids as well. Every other rule is identical, so
 // the two passes cannot drift apart.
 func (cs *ContractState) gatherMigrationInputs(gen uint32, excluded map[uint16]struct{}, maxTrancheValue int64, confirmedOnly bool, sweepableLegacyOnly bool) (inputIds []uint16, total int64, moreRemain bool, err error) {
-	for i := range cs.UtxoList {
-		entry := cs.UtxoList[i]
+	// Largest first (migrateTranche).
+	order := slices.Clone(cs.UtxoList)
+	slices.SortStableFunc(order, func(a, b UtxoRegistryEntry) int { return cmp.Compare(b.Amount, a.Amount) })
+	for _, entry := range order {
 		if confirmedOnly && entry.Id < constants.UtxoConfirmedPoolStart {
 			continue
 		}
@@ -207,6 +210,10 @@ func AnyFundedSupersededGen() (bool, error) {
 		// prevent). Keep in lock-step with isFundHoldingStatus and the unmap hasSuperseded.
 		if vaults[i].Status == VaultStatusRetiring || vaults[i].Status == VaultStatusDraining ||
 			vaults[i].Status == VaultStatusInactive {
+			// Late payments do not count here. Same rule as the EVM bridge.
+			if holdsLateOnly(&vaults[i]) {
+				continue
+			}
 			superseded = append(superseded, vaults[i].Generation)
 		}
 	}
@@ -441,8 +448,12 @@ func (cs *ContractState) HandleMigrateVault() (string, error) {
 	// original firstVaultWithStatus behavior.
 	var funded map[uint32]bool
 	if countVaultsWithStatus(cs.Vaults, VaultStatusRetiring)+countVaultsWithStatus(cs.Vaults, VaultStatusDraining) > 1 {
-		var ferr error
-		funded, ferr = fundedGenerations()
+		// A coin already in a sweep does not count.
+		excluded, _, ferr := cs.pendingMigrationState()
+		if ferr != nil {
+			return "", ferr
+		}
+		funded, ferr = fundedGenerations(excluded)
 		if ferr != nil {
 			return "", ferr
 		}
@@ -562,6 +573,7 @@ func (cs *ContractState) migrateTranche(targetIdx int, successorAddress string, 
 		return "", 0, nil, nil
 	}
 
+build:
 	inputUtxos, err := getInputUtxos(inputIds)
 	if err != nil {
 		return "", 0, nil, err
@@ -590,7 +602,16 @@ func (cs *ContractState) migrateTranche(targetIdx int, successorAddress string, 
 		return "", 0, nil, ce.WrapContractError(ce.ErrArithmetic, err, "migration pending-fee sum overflow")
 	}
 	if cs.Supply.FeeSupply < feeNeeded {
-		return "", 0, ce.NewContractError(ce.ErrBalance, "insufficient fee reserve to cover pending and current migration sweeps"), nil
+		// The reserve does not pay for all of them: sweep the largest ones it does pay for.
+		fit := int64(len(inputIds)) * (cs.Supply.FeeSupply - pendingFeeSum) / btcFee
+		if fit < 1 {
+			return "", 0, ce.NewContractError(ce.ErrBalance, "insufficient fee reserve to cover pending and current migration sweeps"), nil
+		}
+		inputIds, total, moreRemain = inputIds[:fit], 0, true
+		for _, a := range cs.trancheAmounts(inputIds) {
+			total += a
+		}
+		goto build
 	}
 
 	// Sign each input with its (retiring) generation's keyId.

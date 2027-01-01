@@ -76,7 +76,11 @@ func (e *rfEnv) srSend(sender, instruction string) (*wire.MsgTx, mapping.Verific
 }
 
 func (e *rfEnv) srMap(dep *wire.MsgTx, instructions ...string) {
-	req := e.srBlock(dep, 100)
+	e.srMapAt(dep, 100, instructions...)
+}
+
+func (e *rfEnv) srMapAt(dep *wire.MsgTx, height uint32, instructions ...string) {
+	req := e.srBlock(dep, height)
 	payload, err := tinyjson.Marshal(mapping.MapParams{TxData: &req, Instructions: instructions})
 	require.NoError(e.t, err)
 	r := e.call(rfOwner, "map", string(payload))
@@ -360,8 +364,7 @@ func TestSenderRefund_DustRefundIsFee(t *testing.T) {
 	assert.Contains(t, []string{"", "0"}, e.state(constants.RefundHeldPrefix+addr))
 	assert.Contains(t, []string{"", "0"}, e.state(constants.RefundablePrefix+addr))
 	s := e.supply()
-	assert.Equal(t, int64(400), s.ActiveSupply, "the sats stay in the vault")
 	assert.Zero(t, s.UserSupply, "no longer anyone's")
 	assert.Equal(t, int64(400), s.FeeSupply, "booked as fee")
-	assert.Equal(t, s.ActiveSupply, s.UserSupply+s.FeeSupply)
+	assert.Zero(t, s.ActiveSupply, "the coins of the vault are active + fee: counted once")
 }

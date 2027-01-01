@@ -663,6 +663,13 @@ func notePendingSpend(buildHeight uint32) {
 	sdk.StateSetObject(constants.PendingSpendFloorKey, strconv.FormatUint(uint64(buildHeight), 10))
 }
 
+// spendInFlight: a spend with a record is open, so a settle is still to come. TxSpendsList
+// does not say that: it can hold spends from before there were records, which never settle.
+func spendInFlight() bool {
+	raw := sdk.StateGetObject(constants.PendingSpendFloorKey)
+	return raw != nil && *raw != ""
+}
+
 // refreshPendingSpendFloor recomputes the retention floor after spends have
 // cleared, and deletes it when none remain so pruning resumes normally.
 //
@@ -833,6 +840,25 @@ func setAccBal(vscAcc string, newBal int64) {
 	var buf [8]byte
 	binary.BigEndian.PutUint64(buf[:], v)
 	sdk.StateSetObject(constants.BalancePrefix+vscAcc, string(buf[8-n:]))
+}
+
+// btcAccount is the one spelling of a Bitcoin account its owner can sign for. An address in
+// capitals (many QR codes) is the same address; one of another Bitcoin network is nobody's
+// and comes back as "", which VerifyAddress refuses. Other accounts pass unchanged.
+func btcAccount(acc string) string {
+	if !strings.HasPrefix(acc, "did:pkh:bip122:") {
+		return acc
+	}
+	i := strings.LastIndexByte(acc, ':') + 1
+	mainnet, net := strings.HasPrefix(acc, constants.BtcDIDMainnetPrefix), &chaincfg.TestNet3Params
+	if mainnet {
+		net = &chaincfg.MainNetParams
+	}
+	addr, err := btcutil.DecodeAddress(acc[i:], net)
+	if err != nil || addr.IsForNet(&chaincfg.MainNetParams) != mainnet {
+		return ""
+	}
+	return acc[:i] + addr.EncodeAddress()
 }
 
 func incAccBalance(vscAcc string, amount int64) error {

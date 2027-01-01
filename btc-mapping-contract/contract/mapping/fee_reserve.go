@@ -241,17 +241,7 @@ func (cs *ContractState) HandleTopUpFeeReserve(txData *VerificationRequest) erro
 	var credited int64
 	changed := false
 	dustSkipped := false
-	// 18o: the V-1 dust floor applies here too. The deposit path (mapping.go
-	// indexOutputs) skips a sub-MinDepositSats output once a superseded
-	// generation exists, because such an output can never be swept economically
-	// and, sitting on a superseded generation, permanently deadlocks rotation
-	// (NN#3 - AnyFundedSupersededGen never sees that generation empty). This
-	// path had no floor at all, and it is strictly MORE exposed than the
-	// deposit path: STRAND-1 made it tag outputs with whichever generation
-	// they paid, retiring and draining included, so dust routed through a
-	// top-up lands precisely on the generations where it wedges the drain.
-	// Same gate as the deposit path, so a pre-rotation deploy is unaffected.
-	enforceDustFloor := hasSupersededGen(cs.Vaults)
+	// 18o: the V-1 dust floor of the deposit path (mapping.go indexOutputs) applies here too.
 	for index, txOut := range msgTx.TxOut {
 		_, addrs, _, aerr := txscript.ExtractPkScriptAddrs(txOut.PkScript, cs.NetworkParams)
 		if aerr != nil {
@@ -273,7 +263,7 @@ func (cs *ContractState) HandleTopUpFeeReserve(txData *VerificationRequest) erro
 		// fundable one. That keeps this op NEVER-TERMINAL: funding the reserve
 		// above the floor always works, so dust can never brick a rotation here
 		// either by being indexed or by being rejected.
-		if enforceDustFloor && txOut.Value < constants.MinDepositSats {
+		if txOut.Value < constants.MinDepositSats {
 			sdk.Log("feereserve|dust-skip|txid=" + txId + "|vout=" + strconv.Itoa(index) +
 				"|sats=" + strconv.FormatInt(txOut.Value, 10))
 			dustSkipped = true
@@ -293,7 +283,7 @@ func (cs *ContractState) HandleTopUpFeeReserve(txData *VerificationRequest) erro
 		// without this check a top-up pointed at that already-held outpoint would index it a
 		// SECOND time (phantom duplicate UTXO, FeeSupply inflated, false theft-halt, first sweep
 		// double-spends). Deploy-mode-agnostic: correct whether #29 deploys fresh or in place.
-		if cs.outpointRegistered(txId, uint32(index)) {
+		if cs.outpointRegistered(txId, uint32(index), txOut.Value) {
 			continue
 		}
 		internalId, ierr := cs.allocateConfirmedId()
@@ -348,8 +338,11 @@ func (cs *ContractState) HandleTopUpFeeReserve(txData *VerificationRequest) erro
 // a top-up is NEVER-TERMINAL (it can only add funds and must always be able to un-wedge a
 // rotation), so one corrupt unrelated UTXO must not brick it; the main-era change output
 // this guards against is itself a normally-indexed, readable UTXO.
-func (cs *ContractState) outpointRegistered(txId string, vout uint32) bool {
+func (cs *ContractState) outpointRegistered(txId string, vout uint32, amount int64) bool {
 	for _, e := range cs.UtxoList {
+		if e.Amount != amount {
+			continue // another coin
+		}
 		u, err := loadUtxo(e.Id)
 		if err != nil || u == nil {
 			continue

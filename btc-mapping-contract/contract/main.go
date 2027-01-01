@@ -157,6 +157,12 @@ func checkNotPaused() {
 			ce.NewContractError(ce.ErrTransaction, "contract is paused"),
 		)
 	}
+	// A theft report pauses the contract until the owner lifts it (clearTheftHalt).
+	if mapping.TheftHalted() {
+		ce.CustomAbort(
+			ce.NewContractError(ce.ErrTransaction, "contract is paused: a theft from its vault was proven. Nothing was taken from your balance"),
+		)
+	}
 }
 
 //go:wasmexport seedBlocks
@@ -1234,7 +1240,7 @@ func RenewKey(_ *string) *string {
 }
 
 //go:wasmexport activateKey
-func ActivateKey(_ *string) *string {
+func ActivateKey(input *string) *string {
 	// leave this as owner always
 	checkOwner()
 
@@ -1243,7 +1249,7 @@ func ActivateKey(_ *string) *string {
 	// only after funds are gone). Aborts on incomplete keygen or broken lineage,
 	// leaving the live vault untouched.
 	height, _ := blocklist.LastHeightFromState()
-	activated, retired, hadPredecessor, err := mapping.ActivatePendingGeneration(height)
+	activated, retired, hadPredecessor, err := mapping.ActivatePendingGeneration(height, input != nil && strings.Contains(*input, `"strand_sweep":true`))
 	if err != nil {
 		ce.CustomAbort(err)
 	}

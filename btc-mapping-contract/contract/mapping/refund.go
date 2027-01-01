@@ -145,6 +145,68 @@ func holdDeposit(amount int64, reason, outpoint string) error {
 	return nil
 }
 
+// paidAfterReplaced: a payment mined after its vault was replaced, or first mapped after
+// that vault was emptied (InactiveHeight stays set). It is held until its coin is on the
+// vault in use; a second map then handles it as the instruction says.
+func (cs *ContractState) paidAfterReplaced(gen, height uint32) bool {
+	if gen == cs.ActiveGen {
+		return false
+	}
+	for i := range cs.Vaults {
+		if cs.Vaults[i].Generation == gen {
+			return height > cs.Vaults[i].RetiredHeight || cs.Vaults[i].InactiveHeight != 0
+		}
+	}
+	return true
+}
+
+// heldUntilSwept: this deposit was held whole by paidAfterReplaced and still is. A swap
+// that failed after the sweep is held too, but with a SenderPendingPrefix record.
+func heldUntilSwept(outpoint string, amount int64) bool {
+	return getRecordAmount(constants.RefundHoldPrefix+outpoint) == amount &&
+		getRecordAmount(constants.SenderPendingPrefix+outpoint) == 0
+}
+
+// takeFromHold takes a held deposit off the hold account and clears its record.
+func takeFromHold(outpoint string, amount int64) error {
+	held := getAccBal(constants.RefundHoldAccount)
+	if held < amount {
+		return ce.NewContractError(ce.ErrStateAccess, "hold account below the record for "+outpoint)
+	}
+	setAccBal(constants.RefundHoldAccount, held-amount)
+	setRecordAmount(constants.RefundHoldPrefix+outpoint, 0)
+	return nil
+}
+
+// requireSwept: a held deposit leaves the hold once its coin has been swept to the vault in
+// use. It is held whole, so only coins of its amount are looked at.
+func requireSwept(outpoint string, amount int64) error {
+	vaults, _, activeGen, err := LoadVaultState()
+	if err != nil {
+		return err
+	}
+	if !hasSupersededGen(vaults) {
+		return nil
+	}
+	utxos, err := UnmarshalUtxoRegistry([]byte(*sdk.StateGetObject(constants.UtxoRegistryKey)))
+	if err != nil {
+		return ce.NewContractError(ce.ErrStateAccess, "error decoding utxo registry: "+err.Error())
+	}
+	for i := range utxos {
+		if utxos[i].Amount != amount {
+			continue
+		}
+		u, err := loadUtxo(utxos[i].Id)
+		if err != nil {
+			return err
+		}
+		if u.Generation != activeGen && outpointLabel(u.TxId, u.Vout) == outpoint {
+			return ce.NewContractError(ce.ErrInput, "not swept yet: "+outpoint+" is still on a replaced vault, try again after the sweep")
+		}
+	}
+	return nil
+}
+
 // holdForAddress holds amount owed to a Bitcoin address on BtcRefundHoldAccount
 // and adds it to the address's refundable total and its held part.
 func holdForAddress(addr string, amount int64) error {
@@ -216,15 +278,21 @@ func (cs *ContractState) HandleSendHome(input string) error {
 			setRecordAmount(heldKey, held-amount)
 			setRecordAmount(key, getRecordAmount(key)-amount)
 			newUser, uerr := safeSubtract64(cs.Supply.UserSupply, amount)
+			newActive, aerr := safeSubtract64(cs.Supply.ActiveSupply, amount)
 			newFee, ferr2 := safeAdd64(cs.Supply.FeeSupply, amount)
-			if uerr != nil || ferr2 != nil {
+			if uerr != nil || aerr != nil || ferr2 != nil {
 				return ce.NewContractError(ce.ErrArithmetic, "sendHome: booking a dust refund as fee")
 			}
-			cs.Supply.UserSupply, cs.Supply.FeeSupply = newUser, newFee
+			cs.Supply.UserSupply, cs.Supply.ActiveSupply, cs.Supply.FeeSupply = newUser, newActive, newFee
 			sdk.Log("sendhome" + constants.LogDelimiter + "dust" + constants.LogDelimiter + "t" + constants.LogKeyDelimiter + encoded +
 				constants.LogDelimiter + "a" + constants.LogKeyDelimiter + strconv.FormatInt(amount, 10))
 			return nil
 		}
+	}
+	// Above the limit per block a refund goes in parts. The rest stays
+	// refundable and goes home with the next call.
+	if most := getMaxUnmapPerBlock(); most > 0 && amount > most {
+		amount = most
 	}
 	instr := &TransferParams{
 		Amount:    strconv.FormatInt(amount, 10),
@@ -268,6 +336,7 @@ func HandleReleaseHold(input, caller, owner string) error {
 		return ce.NewContractError(ce.ErrInput, "releaseHold input: o=<txid>:<vout>&to=<address>")
 	}
 	outpoint, to := params.Get("o"), params.Get("to")
+	to = btcAccount(to)
 	if outpoint == "" || !strings.HasPrefix(sdk.VerifyAddress(to), "user:") {
 		return ce.NewContractError(ce.ErrInput, "releaseHold needs o=<txid>:<vout> and a user address to=")
 	}
@@ -276,15 +345,15 @@ func HandleReleaseHold(input, caller, owner string) error {
 	if amount <= 0 {
 		return ce.NewContractError(ce.ErrInput, "no held deposit "+outpoint)
 	}
-	held := getAccBal(constants.RefundHoldAccount)
-	if held < amount {
-		return ce.NewContractError(ce.ErrStateAccess, "hold account below the record for "+outpoint)
+	if err := requireSwept(outpoint, amount); err != nil {
+		return err
 	}
-	setAccBal(constants.RefundHoldAccount, held-amount)
+	if err := takeFromHold(outpoint, amount); err != nil {
+		return err
+	}
 	if err := incAccBalance(to, amount); err != nil {
 		return ce.Prepend(err, "releaseHold: crediting the owner")
 	}
-	setRecordAmount(key, 0)
 	setRecordAmount(constants.SenderPendingPrefix+outpoint, 0)
 	sdk.Log(refundLog("holdrelease", to, amount, "owner", outpoint))
 	return nil

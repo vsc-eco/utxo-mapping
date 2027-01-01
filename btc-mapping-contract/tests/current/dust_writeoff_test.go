@@ -98,15 +98,14 @@ func sumRegistry(t *testing.T, ct *test_utils.ContractTest, contractId string) i
 }
 
 // (a) ★ THE EXACT V-1 ATTACK, end-to-end: a sub-dust deposit lands on gen-0 while it is
-// still ACTIVE (the floor is inert pre-rotation, so this is credited exactly like today —
-// simulating the "legacy already-credited dust" case, e.g. a genuine small deposit that
-// predates any rotation). Gen-0 then rotates and retires holding ONLY that dust — an
+// still ACTIVE (the "legacy already-credited dust" case: a small deposit from before the
+// least deposit held at all times). Gen-0 then rotates and retires holding ONLY that dust — an
 // isolated, provably un-sweepable residual (the un-drainable-dust deadlock). migrateVault
 // can never sweep it and NN#3 (AnyFundedSupersededGen) permanently blocks the next
 // createKey — until writeOffDust force-retires the residual, at which point the deadlock
 // clears and rotation proceeds. Finally: the SAME attack repeated against the now-Draining
-// gen-0 address is defeated AT THE DOOR by the min-deposit floor (now live, since a
-// superseded generation exists) — the floor never lets this situation recur.
+// gen-0 address is defeated AT THE DOOR by the min-deposit floor — it never lets this
+// situation recur.
 func TestWriteOffDust_DefeatsGriefSequence(t *testing.T) {
 	const dustAmount = int64(600) // < dustThreshold(546) once its own rate-1 sweep fee is paid
 	const blockHeight = uint32(100)
@@ -125,27 +124,10 @@ func TestWriteOffDust_DefeatsGriefSequence(t *testing.T) {
 
 	seedActiveGen0(t, &ct, contractId, owner)
 
-	// A tiny (sub-1000-sat) deposit lands on gen-0 WHILE IT IS ACTIVE — pre-rotation, the
-	// floor has never engaged (hasSupersededGen is false), so it is credited exactly like
-	// any other deposit today. This is the "legacy already-credited dust" precondition.
-	legacyParams := mapping.MapParams{
-		TxData: &mapping.VerificationRequest{
-			BlockHeight: blockHeight, RawTxHex: legacyFixture.RawTxHex,
-			MerkleProofHex: legacyFixture.MerkleProofHex, TxIndex: legacyFixture.TxIndex,
-		},
-		Instructions: []string{legacyDustInstr},
-	}
-	legacyPayload, err := tinyjson.Marshal(legacyParams)
-	require.NoError(t, err)
-	legacyRes := ct.Call(stateEngine.TxVscCallContract{
-		Self: stateEngine.TxSelf{TxId: "map-legacy-dust", BlockId: "block:map1", Index: 70, OpIndex: 0,
-			Timestamp: "2025-10-14T00:00:00", RequiredAuths: []string{owner}, RequiredPostingAuths: []string{}},
-		ContractId: contractId, Action: "map", Payload: legacyPayload,
-		RcLimit: 100000000, Intents: []contracts.Intent{}, Caller: owner,
-	})
-	require.True(t, legacyRes.Success, legacyRes.ErrMsg)
-	require.Equal(t, encodeBalance(t, dustAmount), ct.StateGet(contractId, constants.BalancePrefix+"hive:legacy-victim"),
-		"pre-rotation sub-floor deposit is credited (floor inert pre-rotation)")
+	// A tiny (sub-1000-sat) deposit from before the least deposit held at all times: seeded.
+	seedGenUtxos(t, &ct, contractId, 0, []utxoSeed{{1024, dustAmount}})
+	ct.StateSet(contractId, constants.BalancePrefix+"hive:legacy-victim", encodeBalance(t, dustAmount))
+	ct.StateSet(contractId, constants.SupplyKey, string(mapping.MarshalSupply(&mapping.SystemSupply{ActiveSupply: dustAmount, UserSupply: dustAmount, BaseFeeRate: 1})))
 
 	// Rotate: gen-0 → RETIRING (carrying ONLY the isolated dust residual), gen-1 → ACTIVE.
 	require.Empty(t, callKeyAction(t, &ct, contractId, owner, "createKey", []byte("")).Err)
@@ -363,11 +345,8 @@ func TestWriteOffDust_LegacyResidualConservation(t *testing.T) {
 	require.Empty(t, finalCreateRes.Err, finalCreateRes.ErrMsg)
 }
 
-// (c) INERT pre-rotation: with no superseded generation ever having existed, a sub-floor
-// (< MinDepositSats) deposit is credited exactly as it always was — proving the min-deposit
-// floor engages ONLY once rotation is live (hasSupersededGen), so this slice ships
-// byte-identical map behaviour for every pre-rotation deploy.
-func TestMapDustFloor_InertPreRotation(t *testing.T) {
+// (c) The least deposit holds at all times, also while no replaced vault is open.
+func TestMapDustFloor_HoldsBetweenKeyChanges(t *testing.T) {
 	const subFloorAmount = int64(600) // < MinDepositSats(1000)
 	const blockHeight = uint32(100)
 	const instruction = "deposit_to=hive:dust-user" // Hive usernames are capped at 16 chars
@@ -381,7 +360,7 @@ func TestMapDustFloor_InertPreRotation(t *testing.T) {
 	// VR2-07: seed the tip above the deposit block so the maturity gate is met.
 	ct.StateSet(contractId, constants.LastHeightKey, strconv.FormatUint(uint64(blockHeight)+2, 10))
 	ct.StateSet(contractId, constants.BlockPrefix+strconv.FormatUint(uint64(blockHeight), 10), decodeHex(t, fixture.BlockHeaderHex))
-	seedActiveGen0(t, &ct, contractId, owner) // gen-0 ACTIVE only — no rotation has ever happened
+	seedActiveGen0(t, &ct, contractId, owner) // gen-0 ACTIVE only: no replaced vault
 
 	params := mapping.MapParams{
 		TxData: &mapping.VerificationRequest{
@@ -393,22 +372,18 @@ func TestMapDustFloor_InertPreRotation(t *testing.T) {
 	payload, err := tinyjson.Marshal(params)
 	require.NoError(t, err)
 	r := ct.Call(stateEngine.TxVscCallContract{
-		Self: stateEngine.TxSelf{TxId: "map-subfloor-pre-rotation", BlockId: "block:map", Index: 70, OpIndex: 0,
+		Self: stateEngine.TxSelf{TxId: "map-subfloor", BlockId: "block:map", Index: 70, OpIndex: 0,
 			Timestamp: "2025-10-14T00:00:00", RequiredAuths: []string{owner}, RequiredPostingAuths: []string{}},
 		ContractId: contractId, Action: "map", Payload: payload,
 		RcLimit: 100000000, Intents: []contracts.Intent{}, Caller: owner,
 	})
 	require.True(t, r.Success, r.ErrMsg)
 
-	require.Equal(t, encodeBalance(t, subFloorAmount), ct.StateGet(contractId, constants.BalancePrefix+"hive:dust-user"),
-		"a sub-floor deposit is credited pre-rotation (floor inert — hasSupersededGen is false)")
-	reg, err := mapping.UnmarshalUtxoRegistry([]byte(ct.StateGet(contractId, constants.UtxoRegistryKey)))
-	require.NoError(t, err)
-	require.Len(t, reg, 1, "the sub-floor deposit IS registered pre-rotation")
-	require.Equal(t, subFloorAmount, reg[0].Amount)
+	require.Empty(t, ct.StateGet(contractId, constants.BalancePrefix+"hive:dust-user"), "not credited")
+	require.Empty(t, ct.StateGet(contractId, constants.UtxoRegistryKey), "and no coin of the vault")
 	supply := loadSupply(t, &ct, contractId)
-	require.Equal(t, subFloorAmount, supply.ActiveSupply)
-	require.Equal(t, subFloorAmount, supply.UserSupply)
+	require.Zero(t, supply.ActiveSupply)
+	require.Zero(t, supply.UserSupply)
 }
 
 // (d) writeOffDust refuses to touch an in-flight input — BOTH exclusion forms, Guard-1
